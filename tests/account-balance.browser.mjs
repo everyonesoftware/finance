@@ -155,6 +155,65 @@ test('balance workflows through real Vite frontend and in-memory production rout
   t.after(() => browser.close());
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 
+  await t.test('Ally web update keeps the chosen account open and previews a QFX before saving', async t => {
+    const f = await fixture(t, browser, origin);
+    const { page } = f;
+    await page.setViewportSize({ width: 390, height: 780 });
+    const other = await f.create();
+    await detail(f, origin, other);
+    assert.equal(await page.getByRole('button', { name: 'Update transactions' }).count(), 0);
+    await page.getByRole('button', { name: 'Import transactions', exact: true }).click();
+    assert.equal(await page.getByRole('link', { name: /Open Ally/ }).count(), 0);
+
+    const ally = await f.create({ name: 'Ally Spending', institutionName: 'Ally Bank' });
+    await detail(f, origin, ally);
+    const launch = page.getByRole('button', { name: 'Update transactions' });
+    await launch.click({ timeout: 2500 });
+    const wizard = page.getByRole('dialog', { name: 'Update transactions' });
+    assert.match(await wizard.innerText(), /Ally Spending/);
+    const bankLink = wizard.getByRole('link', { name: 'Open Ally (new tab)' });
+    const href = await bankLink.getAttribute('href');
+    assert.equal(href, 'https://secure.ally.com/');
+    let referer;
+    await page.context().route(href, async route => {
+      referer = (await route.request().allHeaders()).referer;
+      await route.fulfill({ contentType: 'text/html', body: '<title>Bank handoff fixture</title>' });
+    });
+    const [bank] = await Promise.all([page.context().waitForEvent('page'), bankLink.click()]);
+    await bank.waitForLoadState();
+    assert.equal(await bank.title(), 'Bank handoff fixture');
+    assert.equal(await bank.evaluate(() => window.opener), null);
+    assert.equal(referer, undefined);
+    await bank.close();
+    assert.equal(page.url(), `${origin}/accounts/${ally.id}`);
+    assert.equal(await wizard.isVisible(), true);
+    assert.equal(await page.locator('#import-csv-options').isVisible(), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+
+    const qfx = mask => ({ name: 'ally.qfx', mimeType: 'application/x-qfx', buffer: Buffer.from(
+      `OFXHEADER:100\nVERSION:102\n\n<OFX><STMTRS><CURDEF>USD<BANKACCTFROM><ACCTID>${mask}</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20200116<TRNAMT>-25<NAME>Ally fixture purchase<FITID>ally-test</STMTTRN></BANKTRANLIST></STMTRS></OFX>`,
+    ) });
+    const input = wizard.getByLabel('Downloaded transaction file');
+    const writes = () => f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/import'));
+    await input.setInputFiles(qfx('00009999'));
+    await wizard.getByRole('button', { name: 'Preview transactions' }).click();
+    await wizard.getByRole('alert').waitFor();
+    assert.match(await wizard.getByRole('alert').innerText(), /account/i);
+    assert.equal(writes().length, 0);
+    await input.setInputFiles(qfx('00001234'));
+    await wizard.getByRole('button', { name: 'Preview transactions' }).click();
+    const approve = wizard.getByRole('button', { name: 'Import 1 transaction', exact: true });
+    await approve.waitFor();
+    assert.match(await wizard.innerText(), /Ally fixture purchase/);
+    assert.equal(writes().length, 0);
+    assert.equal((await f.saved(ally.id)).currentBalance, 1000);
+    await approve.click();
+    await wizard.waitFor({ state: 'hidden' });
+    assert.equal(writes()[0].path, `/${ally.id}/import`);
+    assert.equal((await f.saved(ally.id)).currentBalance, 975);
+    assert.deepEqual(f.errors, []);
+  });
+
   await t.test('delete account requires confirmation and returns to the refreshed list', async t => {
     const f = await fixture(t, browser, origin);
     const account = await f.create({ name: 'Costco Card', institutionName: 'Citi', mask: '2374', type: 'credit', subtype: 'credit card' });

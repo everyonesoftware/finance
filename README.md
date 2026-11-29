@@ -56,6 +56,8 @@ New dated balance references and amounts used in their calculations support at m
 
 New accounts left at the default zero are marked **Default balance · not verified**. Existing missing balances are not silently replaced with zero: open the account and choose **Set balance**. Existing undated snapshots remain fixed until you explicitly set a dated reference. Replacing the reference recalculates the balance using saved later transactions, without deleting or re-importing history. Investment values remain manually set: importing cash activity cannot reconstruct portfolio valuations. No past net-worth observations or verified historical balances are inferred from incomplete imports. Existing compatible saved-provider snapshots and transactions remain read-only, with no imports or balance edits into those archived accounts. All reads and writes are scoped to the signed-in user; references, account data, and imported transactions are encrypted at rest.
 
+On the web, manual deposit accounts labeled **Ally** or **Ally Bank** offer **Update transactions**. Open Ally in a separate tab, download the account's QFX file, then return to the same Finance account to choose the file, preview, and confirm. If the download control is missing on mobile, try your browser's desktop-site mode. Already downloaded a file? Select it without opening Ally.
+
 The app has no bank-data provider integration. Connecting banks, refreshing remote balances, and automatic syncing are unavailable; imports make no external requests. Previously saved timestamps indicate when data was last retrieved, not a live balance. Settings contains Twelve Data key management, profile, password, and sign-out controls.
 
 ### Brokerage accounts and holdings snapshots

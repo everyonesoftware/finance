@@ -24,14 +24,25 @@ export function renderManualAccountDialog(): string {
   </dialog>`;
 }
 
+export function offersAllyUpdate(account: BankAccount): boolean {
+  const institution = account.institutionName.trim().toLowerCase();
+  return account.canImport === true && account.type === "depository" && (institution === "ally" || institution === "ally bank");
+}
+
 export function renderImportDialog(account: BankAccount): string {
+  const ally = offersAllyUpdate(account);
   return `<dialog id="account-import-dialog" class="account-workflow-dialog import-workflow-dialog" aria-labelledby="account-import-title">
     <form id="account-import-form" class="account-workflow">
-      <header><p class="eyebrow">TRANSACTION IMPORT</p><h2 id="account-import-title">Import transactions</h2><p>${escapeHtml(account.institutionName)} · ${escapeHtml(account.name)} · ${escapeHtml(account.currencyCode ?? "USD")}</p></header>
+      <header><p class="eyebrow">TRANSACTION IMPORT</p><h2 id="account-import-title">${ally ? "Update transactions" : "Import transactions"}</h2><p>${escapeHtml(account.institutionName)} · ${escapeHtml(account.name)}${account.mask ? ` · •••• ${escapeHtml(account.mask)}` : ""} · ${escapeHtml(account.currencyCode ?? "USD")}</p></header>
       <div class="account-workflow-body">
         <section id="import-file-step">
-          <label class="form-field"><span>Transaction file</span><input id="import-file" type="file" accept=".csv,.ofx,.qfx" required><small>CSV, OFX, or QFX · up to 4 MB. Nothing is saved until you confirm the preview.</small></label>
-          <div id="import-csv-options">
+          ${ally ? `<div class="account-workflow-note">
+            <strong>1. Download from Ally</strong>
+            <p>In Ally, choose this account, then go to <strong>Transaction History → Download</strong> and choose Quicken (QFX). If Download is missing on your phone, try your browser’s desktop-site mode.</p>
+            <a class="secondary-button" href="https://secure.ally.com/" target="_blank" rel="noopener noreferrer">Open Ally (new tab)</a>
+          </div><p><strong>2. Return to this tab and choose the file</strong></p>` : ""}
+          <label class="form-field"><span>${ally ? "Downloaded transaction file" : "Transaction file"}</span><input id="import-file" type="file" accept=".csv,.ofx,.qfx" required><small>CSV, OFX, or QFX · up to 4 MB. Nothing is saved until you confirm the preview.</small></label>
+          <div id="import-csv-options"${ally ? " hidden" : ""}>
             <div class="account-form-grid">
               <label class="form-field"><span>CSV date format</span><select id="import-date-format"><option value="mdy">Month / day / year</option><option value="dmy">Day / month / year</option><option value="ymd">Year / month / day</option></select></label>
               <label class="form-field"><span>CSV signed amounts</span><select id="import-amount-convention"><option value="inflow-positive">Positive = money in</option><option value="outflow-positive">Positive = money out</option></select></label>

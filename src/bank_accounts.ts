@@ -3,7 +3,7 @@ import { renderAppNavigation } from "./navigation.ts";
 import { navigateTo } from "./router.ts";
 import { renderRecentTransactionList } from "./transaction-list.ts";
 import { renderRealEstateCards } from "./real-estate.ts";
-import { renderManualAccountDialog, renderImportDialog, initializeManualAccountCreation, initializeAccountImport } from "./account-import.ts";
+import { renderManualAccountDialog, renderImportDialog, initializeManualAccountCreation, initializeAccountImport, offersAllyUpdate } from "./account-import.ts";
 import { renderAccountBalanceDialog, initializeAccountBalance } from "./account-balance.ts";
 import { renderAccountDeleteDialog, initializeAccountDelete } from "./account-delete.ts";
 import { renderInvestmentDetail, initializeInvestmentDetail } from "./investments.ts";
@@ -219,7 +219,7 @@ export function renderAccountDetail(
       <p class="account-detail-updated">${account.source === "manual" ? "Manually maintained account · Updated" : "Account details retrieved"} ${escapeHtml(updatedLabel)}</p>
     </section>
     ${account.type === "investment" ? `${renderInvestmentDetail(account, transactions, accounts)}<section class="panel account-detail-transactions"><div class="panel-heading"><div><h2>Import activity</h2><p>Transaction history is separate from holdings snapshots.</p></div>${account.canImport ? `<button id="import-transactions" class="primary-button" type="button">Import transactions</button>` : ""}</div><p id="account-import-message" class="auth-message success" role="status" hidden></p></section>` : `<section class="panel account-detail-transactions">
-      <div class="panel-heading"><div><h2>Transactions</h2><p>Recent activity for this account</p></div>${account.canImport ? `<button id="import-transactions" class="primary-button" type="button">Import transactions</button>` : ""}</div>
+      <div class="panel-heading"><div><h2>Transactions</h2><p>Recent activity for this account</p></div>${account.canImport ? `<button id="import-transactions" class="primary-button" type="button">${offersAllyUpdate(account) ? "Update transactions" : "Import transactions"}</button>` : ""}</div>
       <p id="account-import-message" class="auth-message success" role="status" hidden></p>
       <div class="account-transaction-list">${transactionRows}</div>
     </section>`}
