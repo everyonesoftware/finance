@@ -38,10 +38,16 @@ export function renderImportDialog(account: BankAccount): string {
         <section id="import-file-step">
           ${ally ? `<div class="account-workflow-note">
             <strong>1. Download from Ally</strong>
+            <div id="ally-download" hidden><p>Have Finance find the new QFX for you. Choose its save folder before downloading. If your browser blocks Downloads, use a dedicated subfolder.</p>
+              <button id="ally-download-start" class="secondary-button" type="button">Choose download folder</button>
+              <button id="ally-download-stop" class="secondary-button" type="button" hidden>Stop watching</button>
+              <p id="ally-download-status" role="status"></p>
+            </div>
             <p>In Ally, choose this account, then go to <strong>Transaction History → Download</strong> and choose Quicken (QFX). If Download is missing on your phone, try your browser’s desktop-site mode.</p>
             <a class="secondary-button" href="https://secure.ally.com/" target="_blank" rel="noopener noreferrer">Open Ally (new tab)</a>
-          </div><p><strong>2. Return to this tab and choose the file</strong></p>` : ""}
+          </div><p><strong>2. Return to this tab to preview, or choose the file manually</strong></p>` : ""}
           <label class="form-field"><span>${ally ? "Downloaded transaction file" : "Transaction file"}</span><input id="import-file" type="file" accept=".csv,.ofx,.qfx" required><small>CSV, OFX, or QFX · up to 4 MB. Nothing is saved until you confirm the preview.</small></label>
+          ${ally ? `<p id="ally-download-confirmation" hidden><label><input id="ally-download-confirm" type="checkbox"> I downloaded this file from ${escapeHtml(account.name)}${account.mask ? ` (•••• ${escapeHtml(account.mask)})` : ""} at Ally.</label></p>` : ""}
           <div id="import-csv-options"${ally ? " hidden" : ""}>
             <div class="account-form-grid">
               <label class="form-field"><span>CSV date format</span><select id="import-date-format"><option value="mdy">Month / day / year</option><option value="dmy">Day / month / year</option><option value="ymd">Year / month / day</option></select></label>

@@ -155,6 +155,76 @@ test('balance workflows through real Vite frontend and in-memory production rout
   t.after(() => browser.close());
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 
+  await t.test('Ally folder detection stages only a new matching QFX without uploading it', async t => {
+    const f = await fixture(t, browser, origin);
+    const { page } = f;
+    await page.addInitScript(() => {
+      window.qfxFiles = new Map();
+      window.showDirectoryPicker = async options => {
+        window.folderOptions = options;
+        return { async *values() {
+          for (const [name, file] of [...window.qfxFiles]) yield { name, kind: 'file', getFile: async () => {
+            if (name === window.injectWhenReading) {
+              window.injectWhenReading = null;
+              window.qfxFiles.set('arrived-during-read.qfx', new File(['second file'], 'arrived-during-read.qfx'));
+            }
+            return file;
+          } };
+        } };
+      };
+    });
+    const ally = await f.create({ name: 'Ally Checking', institutionName: 'Ally Bank', mask: '1234' });
+    await detail(f, origin, ally);
+    const add = (name, mask, lastModified = 1000) => page.evaluate(([name, mask, lastModified]) => {
+      const text = `OFXHEADER:100\nVERSION:102\n\n<OFX><STMTRS><CURDEF>USD<BANKACCTFROM><ACCTID>0000${mask}</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20200116<TRNAMT>-25<NAME>Detected fixture<FITID>auto-detect-fixture</STMTTRN></BANKTRANLIST></STMTRS></OFX>`;
+      window.qfxFiles.set(name, new File([text], name, { lastModified }));
+    }, [name, mask, lastModified]);
+    await add('old.qfx', '1234');
+    await page.getByRole('button', { name: 'Update transactions' }).click();
+    await page.getByRole('button', { name: 'Choose download folder' }).click({ timeout: 2000 });
+    const status = page.locator('#ally-download-status');
+    await status.getByText(/Watching/, { exact: false }).waitFor({ timeout: 2500 });
+    assert.equal(await page.evaluate(() => window.folderOptions.mode), 'read');
+    await page.getByRole('button', { name: 'Stop watching' }).click();
+    await add('after-stop.qfx', '1234');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.equal(await page.locator('#import-file').evaluate(input => input.files.length), 0);
+    await page.getByRole('button', { name: 'Choose download folder' }).click();
+    await status.getByText(/Watching/, { exact: false }).waitFor({ timeout: 2500 });
+    await add('wrong.qfx', '9999');
+    await status.getByText(/doesn’t identify this account/, { exact: false }).waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('#import-file').evaluate(input => input.files.length), 0);
+    assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.includes('/import')).length, 0);
+    await page.getByRole('button', { name: 'Choose download folder' }).click();
+    await status.getByText(/Watching/, { exact: false }).waitFor({ timeout: 2500 });
+    await page.evaluate(() => {
+      for (const name of ['ambiguous-a.qfx', 'ambiguous-b.qfx']) window.qfxFiles.set(name, new File(['no need to read'], name));
+    });
+    await status.getByText(/More than one new QFX/, { exact: false }).waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('#import-file').evaluate(input => input.files.length), 0);
+    await page.getByRole('button', { name: 'Choose download folder' }).click();
+    await status.getByText(/Watching/, { exact: false }).waitFor({ timeout: 2500 });
+    await page.evaluate(() => { window.injectWhenReading = 'first.qfx'; });
+    await add('first.qfx', '1234');
+    await status.getByText(/More than one new QFX/, { exact: false }).waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('#import-file').evaluate(input => input.files.length), 0);
+    await page.getByRole('button', { name: 'Choose download folder' }).click();
+    await status.getByText(/Watching/, { exact: false }).waitFor({ timeout: 2500 });
+    await add('old.qfx', '1234', 2000);
+    await status.getByText(/last four digits match/, { exact: false }).waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('#import-file').evaluate(input => input.files[0].name), 'old.qfx');
+    assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.includes('/import')).length, 0);
+    const preview = page.getByRole('button', { name: 'Preview transactions' });
+    assert.equal(await preview.isDisabled(), true);
+    await page.locator('#account-import-form').evaluate(form => form.requestSubmit());
+    assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.includes('/import')).length, 0);
+    await page.getByRole('checkbox', { name: /I downloaded this file from/ }).check();
+    await preview.click();
+    await page.getByText('Detected fixture', { exact: true }).waitFor();
+    assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/import/preview')).length, 1);
+    assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/import')).length, 0);
+  });
+
   await t.test('Ally web update keeps the chosen account open and previews a QFX before saving', async t => {
     const f = await fixture(t, browser, origin);
     const { page } = f;

@@ -1,6 +1,7 @@
 import type { BankAccount } from "./bank_accounts.ts";
 import { escapeHtml } from "./html-utils.ts";
 import { localBalanceDate, renderBalanceImpact, type BalanceImpact } from "./account-balance.ts";
+import { initializeAllyDownload } from "./ally-download.ts";
 
 export async function readTransactionFile(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -164,6 +165,24 @@ export function initializeAccountImport(account: BankAccount, onImported: (resul
   let stage: "file" | "preview" = "file";
   let preview: ImportPreview | null = null;
   let confirmedRequest: ImportRequest | null = null;
+  const chooseFolder = form.querySelector<HTMLButtonElement>("#ally-download-start");
+  const folderConfirmation = form.querySelector<HTMLElement>("#ally-download-confirmation");
+  const folderConfirmed = form.querySelector<HTMLInputElement>("#ally-download-confirm");
+  let detected = false;
+  folderConfirmed?.addEventListener("change", () => {
+    if (isActive() && !busy && stage === "file" && detected) next.disabled = !folderConfirmed.checked;
+  });
+  const stopWatching = initializeAllyDownload(dialog, account.mask ?? null, readTransactionFile,
+    () => isActive() && dialog.open && !busy && stage === "file" && !file.files?.length,
+    selected => {
+      const transfer = new DataTransfer();
+      transfer.items.add(selected);
+      file.files = transfer.files;
+      file.dispatchEvent(new Event("change", { bubbles: true }));
+      detected = true;
+      if (folderConfirmation) folderConfirmation.hidden = false;
+      next.disabled = true;
+    }, signal);
 
   function showFileStep(): void {
     confirmedRequest = null;
@@ -173,12 +192,17 @@ export function initializeAccountImport(account: BankAccount, onImported: (resul
     previewStep!.hidden = true;
     file!.required = true;
     next!.textContent = "Preview transactions";
-    next!.disabled = false;
+    next!.disabled = detected && !folderConfirmed?.checked;
     back!.textContent = "Cancel";
     showError(error);
   }
   document.querySelector("#import-transactions")?.addEventListener("click", () => {
     if (!isActive()) return;
+    stopWatching();
+    if (chooseFolder) {
+      file.value = "";
+      file.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     showFileStep();
     dialog.showModal();
   });
@@ -190,6 +214,12 @@ export function initializeAccountImport(account: BankAccount, onImported: (resul
   });
   file.addEventListener("change", () => {
     if (!isActive()) return;
+    stopWatching();
+    if (chooseFolder) chooseFolder.disabled = Boolean(file.files?.length);
+    detected = false;
+    if (folderConfirmation) folderConfirmation.hidden = true;
+    if (folderConfirmed) folderConfirmed.checked = false;
+    if (stage === "file" && !busy) next.disabled = false;
     preview = null;
     confirmedRequest = null;
     if (mappingPanel) mappingPanel.hidden = true;
@@ -214,11 +244,12 @@ export function initializeAccountImport(account: BankAccount, onImported: (resul
   }
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (!isActive() || busy) return;
+    if (!isActive() || busy || (stage === "file" && detected && !folderConfirmed?.checked)) return;
     busy = true;
     next.disabled = true;
     back.disabled = true;
     file.disabled = true;
+    stopWatching();
     for (const control of form.querySelectorAll?.<HTMLInputElement | HTMLSelectElement>("input, select") ?? []) control.disabled = true;
     showError(error);
     try {
@@ -268,9 +299,10 @@ export function initializeAccountImport(account: BankAccount, onImported: (resul
     } finally {
       busy = false;
       if (isActive()) {
-        next.disabled = stage === "preview" && !preview?.importable;
+        next.disabled = stage === "preview" ? !preview?.importable : detected && !folderConfirmed?.checked;
         back.disabled = false;
         file.disabled = false;
+        if (chooseFolder) chooseFolder.disabled = Boolean(file.files?.length);
         for (const control of form.querySelectorAll?.<HTMLInputElement | HTMLSelectElement>("input, select") ?? []) control.disabled = false;
       }
     }
