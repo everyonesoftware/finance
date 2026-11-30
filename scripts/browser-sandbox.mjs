@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -16,7 +16,9 @@ export function verifySandboxStatus(status) {
   }
 }
 
-async function checkBrowser(executablePath) {
+const sample = 'OFXHEADER:100\nVERSION:102\n\n<OFX><STMTRS><CURDEF>USD<BANKACCTFROM><ACCTID>00001234</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261128<TRNAMT>-12.34<NAME>Sample grocery purchase<FITID>finance-browser-smoke</FITID></STMTTRN></BANKTRANLIST></STMTRS></OFX>';
+
+async function checkBrowser(executablePath, sampleQfx) {
   if (typeof process.getuid !== 'function' || process.getuid() === 0) throw new Error('Chromium must run as an unprivileged user.');
   const profile = await mkdtemp(join(tmpdir(), 'finance-chromium-'));
   // Inherit the probe's process group so its supervisor can stop the whole tree.
@@ -70,9 +72,36 @@ async function checkBrowser(executablePath) {
       const {result} = await send('Runtime.evaluate', {expression:'document.body?.innerText', returnByValue:true}, sessionId);
       if (typeof result?.value === 'string' && result.value.includes('Seccomp-BPF sandbox')) {
         verifySandboxStatus(result.value);
-        return;
+        break;
       }
       await pause(100);
+    }
+    if (sampleQfx) {
+      const directory = join(profile, 'sample-download');
+      await mkdir(directory);
+      await send('Browser.setDownloadBehavior', {behavior:'allow', downloadPath:directory});
+      const target = await send('Target.createTarget', {url:'about:blank'});
+      const tab = await send('Target.attachToTarget', {targetId:target.targetId, flatten:true});
+      const download = await send('Runtime.evaluate', {expression:`(() => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([${JSON.stringify(sample)}], {type:'application/x-qfx'}));
+        link.download = 'sample.qfx';
+        document.body.append(link);
+        link.click();
+      })()`}, tab.sessionId);
+      if (download.exceptionDetails) throw new Error('Synthetic download did not start.');
+      let content;
+      for (let attempt = 0; attempt < 30 && !stopped; attempt++) {
+        try { content = await readFile(join(directory, 'sample.qfx'), 'utf8'); break; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        await pause(100);
+      }
+      if (content !== sample) throw new Error('Synthetic download did not match the expected statement.');
+      const { parseTransactionImport } = await import('../server-dist/transaction-import.js');
+      const result = parseTransactionImport('sample.qfx', content, 'USD', undefined, { mask:'1234' });
+      if (result.errors.length || result.total !== 1 || result.transactions[0]?.amount !== 12.34) {
+        throw new Error('Finance did not parse the expected synthetic transaction.');
+      }
     }
   } finally {
     clearTimeout(timeout);
@@ -84,8 +113,10 @@ async function checkBrowser(executablePath) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    await checkBrowser(process.argv[2] ?? '/usr/bin/chromium');
-    console.log('PASS: unprivileged Chromium reports namespace and seccomp isolation.');
+    const sampleQfx = process.argv[2] === '--sample-qfx';
+    await checkBrowser(process.argv[sampleQfx ? 3 : 2] ?? '/usr/bin/chromium', sampleQfx);
+    console.log(sampleQfx ? 'PASS: unprivileged Chromium downloaded and parsed one synthetic transaction.' :
+      'PASS: unprivileged Chromium reports namespace and seccomp isolation.');
   } catch (error) {
     console.error(`FAIL: ${error.message}`);
     process.exitCode = 1;

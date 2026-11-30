@@ -62,6 +62,8 @@ The app has no bank-data provider integration. Connecting banks, refreshing remo
 
 For an opt-in check of the packaged Chromium runtime, set `FINANCE_BROWSER_CHECK: "1"` in the Finance `app` service environment. On startup, Finance logs one `[finance browser] PASS` or `FAIL` result for the unprivileged Chromium sandbox check. This does not affect app health, contact a bank, read account data, or enable a bank sign-in workflow. Leave the variable unset for normal operation.
 
+Set `FINANCE_BROWSER_CHECK: "sample-qfx"` to also download a built-in sample statement in sandboxed Chromium and run it through Finance's transaction parser. `PASS: Synthetic QFX download and parsing verified` means the browser-to-parser path worked in that container. It does not prove interactive sign-in or Ally compatibility and does not write any transactions.
+
 ### Brokerage accounts and holdings snapshots
 
 Investment accounts have **Summary**, **Holdings**, **Activity**, and **Income** views in the existing Finance layout. This is read-only at the brokerage: there are no orders, trades, bank connections, or money movements. Adding a snapshot saves a local encrypted copy in Finance only.
