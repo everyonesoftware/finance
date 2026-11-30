@@ -5,6 +5,7 @@ import { auth } from "./auth.js";
 import { bankAccountsRouter } from "./bank_accounts.js";
 import { realEstateRouter } from "./real_estate.js";
 import { twelveDataSettingsRouter } from "./twelve-data-settings.js";
+import { startBrowserRuntimeCheck } from "./browser-runtime-check.js";
 
 import {
   checkDatabase,
@@ -36,9 +37,12 @@ async function startServer(): Promise<void> {
     hostname: "0.0.0.0",
     port,
   });
+  const browserCheck = startBrowserRuntimeCheck();
 
   const shutdown = async (): Promise<void> => {
+    browserCheck.stop();
     server.close();
+    await browserCheck.completed;
     await closeDatabase();
   };
 

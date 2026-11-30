@@ -19,11 +19,14 @@ FROM node:22-alpine AS app
 WORKDIR /app
 ENV NODE_ENV=production
 
+RUN apk add --no-cache chromium \
+    && find /usr/lib -name chrome-sandbox -type f -delete
 COPY --from=build /app/node_modules ./node_modules
 COPY package*.json ./
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server-dist ./server-dist
 COPY --from=build /app/server/migrations ./server/migrations
+COPY --from=build /app/scripts/browser-sandbox.mjs ./scripts/browser-sandbox.mjs
 
 EXPOSE 3000
 

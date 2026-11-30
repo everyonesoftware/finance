@@ -60,6 +60,8 @@ On the web, manual deposit accounts labeled **Ally** or **Ally Bank** offer **Up
 
 The app has no bank-data provider integration. Connecting banks, refreshing remote balances, and automatic syncing are unavailable; imports make no external requests. Previously saved timestamps indicate when data was last retrieved, not a live balance. Settings contains Twelve Data key management, profile, password, and sign-out controls.
 
+For an opt-in check of the packaged Chromium runtime, set `FINANCE_BROWSER_CHECK: "1"` in the Finance `app` service environment. On startup, Finance logs one `[finance browser] PASS` or `FAIL` result for the unprivileged Chromium sandbox check. This does not affect app health, contact a bank, read account data, or enable a bank sign-in workflow. Leave the variable unset for normal operation.
+
 ### Brokerage accounts and holdings snapshots
 
 Investment accounts have **Summary**, **Holdings**, **Activity**, and **Income** views in the existing Finance layout. This is read-only at the brokerage: there are no orders, trades, bank connections, or money movements. Adding a snapshot saves a local encrypted copy in Finance only.
