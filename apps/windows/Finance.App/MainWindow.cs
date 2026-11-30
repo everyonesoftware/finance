@@ -60,7 +60,6 @@ internal sealed partial class MainWindow : Window
         {
             ApplyInsets();
             root.XamlRoot.Changed += (_, _) => ApplyInsets();
-            C<TextBox>("ServerUrl").Focus(FocusState.Programmatic);
         };
         root.SizeChanged += (_, _) => ApplyInsets();
         void ApplyCaptionTheme()
@@ -79,10 +78,25 @@ internal sealed partial class MainWindow : Window
             DisposeUpdates();
             lifetime.Cancel();
             client?.Dispose();
+            client = null;
+            savedSession = null;
             lifetime.Dispose();
         };
+        Activated += OnSessionActivation;
 
         C<Button>("SignIn").Click += async (_, _) => await SignInAsync();
+        C<Button>("RetrySession").Click += async (_, _) =>
+        {
+            if (C<Border>("SessionView").Visibility != Visibility.Visible ||
+                C<Button>("RetrySession").Visibility != Visibility.Visible) return;
+            if (forgetPending) RetryForgetSession();
+            else await RestoreSessionAsync();
+        };
+        C<Button>("ForgetSession").Click += async (_, _) =>
+        {
+            if (C<Border>("SessionView").Visibility == Visibility.Visible &&
+                C<Button>("ForgetSession").Visibility == Visibility.Visible) await ForgetSessionAsync(null);
+        };
         C<PasswordBox>("Password").KeyDown += async (_, args) =>
         {
             if (args.Key != VirtualKey.Enter) return;
@@ -102,7 +116,7 @@ internal sealed partial class MainWindow : Window
 
     private async Task SignInAsync()
     {
-        if (signingIn || closed || client is not null) return;
+        if (signingIn || sessionBusy || closed || !foreground || client is not null || C<ScrollViewer>("SignInView").Visibility != Visibility.Visible) return;
         var server = C<TextBox>("ServerUrl");
         var username = C<TextBox>("Username");
         var password = C<PasswordBox>("Password");
@@ -126,13 +140,17 @@ internal sealed partial class MainWindow : Window
             await signIn;
             if (closed) return;
             new ConnectionPreferences(candidate.Origin.AbsoluteUri, username.Text.Trim()).Save();
-            client = candidate;
+            var warning = SaveNewSession(candidate);
+            if (!foreground && savedSession is not null)
+            {
+                StartSessionRestore();
+                RenderSessionStatus("Checking your saved Finance sign-in…");
+                return;
+            }
+            ShowWorkspace(candidate);
             candidate = null;
-            status.Text = string.Empty;
-            C<ScrollViewer>("SignInView").Visibility = Visibility.Collapsed;
-            navigation.Visibility = Visibility.Visible;
-            await NavigateAsync(OverviewPage);
-            if (!closed && client is not null) C<Button>("Refresh").Focus(FocusState.Programmatic);
+            await LoadPageAsync(warning);
+            if (!closed && foreground && client is not null) C<Button>("Refresh").Focus(FocusState.Programmatic);
         }
         catch (Exception error) when (Expected(error)) { if (!closed) status.Text = Friendly(error); }
         finally
@@ -143,27 +161,16 @@ internal sealed partial class MainWindow : Window
             {
                 submit.IsEnabled = server.IsEnabled = username.IsEnabled = password.IsEnabled = true;
                 RenderUpdates();
+                if (foreground && restoreOnActivation) _ = RestoreSessionAsync();
             }
         }
     }
 
-    private void ClearSession(string message)
+    private void ClearSession(string message, string remoteStatus = "")
     {
-        var previous = client;
-        client = null;
-        pageRequest?.Cancel();
-        previous?.Dispose();
-        DetachUpdates();
-        content.Content = null;
-        C<TextBlock>("PageTitle").Text = string.Empty;
-        Status(string.Empty);
-        navigation.Visibility = Visibility.Collapsed;
-        C<ScrollViewer>("SignInView").Visibility = Visibility.Visible;
-        C<TextBlock>("SignInStatus").Text = message;
-        C<PasswordBox>("Password").Focus(FocusState.Programmatic);
-        page = OverviewPage;
-        accountId = null;
-        ShowSignedOutUpdates();
+        ResetWorkspace()?.Dispose();
+        var removed = TryForgetSession(out var warning);
+        PresentSignOut(removed, warning, message, remoteStatus);
     }
 
     private async Task NavigateAsync(string target, string? id = null)
@@ -171,10 +178,15 @@ internal sealed partial class MainWindow : Window
         if (closed || modal || client is null) return;
         page = target;
         accountId = id;
-        if (target == SettingsPage) navigation.SelectedItem = navigation.SettingsItem;
-        else navigation.SelectedItem = navigation.MenuItems.OfType<NavigationViewItem>()
-            .First(item => Equals(item.Tag, target == DetailPage ? AccountsPage : target));
+        SelectNavigationPage();
         await LoadPageAsync();
+    }
+
+    private void SelectNavigationPage()
+    {
+        if (page == SettingsPage) navigation.SelectedItem = navigation.SettingsItem;
+        else navigation.SelectedItem = navigation.MenuItems.OfType<NavigationViewItem>()
+            .First(item => Equals(item.Tag, page == DetailPage ? AccountsPage : page));
     }
 
     private async Task LoadPageAsync(string success = "")
@@ -194,16 +206,9 @@ internal sealed partial class MainWindow : Window
         var token = request.Token;
         try
         {
-            var view = target switch
-            {
-                OverviewPage => await BuildOverviewAsync(api, token),
-                AccountsPage => BuildAccounts(await api.AccountsAsync(token)),
-                TransactionsPage => BuildTransactions((await api.TransactionsAsync(false, token))),
-                DetailPage => await BuildAccountAsync(api, id!, token),
-                PropertyPage => BuildProperties(await api.PropertiesAsync(token)),
-                SettingsPage => BuildSettings(api),
-                _ => throw new InvalidOperationException("Unknown Finance page.")
-            };
+            if (target != SettingsPage) await RenewSessionIfDueAsync(api, request);
+            if (!OwnsPage(request, api)) return;
+            var view = target == SettingsPage ? BuildSettings(api) : await BuildPrivatePageAsync(api, target, id, token);
             if (OwnsPage(request, api))
             {
                 content.Content = view;
@@ -241,6 +246,17 @@ internal sealed partial class MainWindow : Window
         }
     }
 
+    private async Task<UIElement> BuildPrivatePageAsync(FinanceClient api, string target, string? id, CancellationToken token) =>
+        target switch
+        {
+            OverviewPage => await BuildOverviewAsync(api, token),
+            AccountsPage => BuildAccounts(await api.AccountsAsync(token)),
+            TransactionsPage => BuildTransactions(await api.TransactionsAsync(false, token)),
+            DetailPage => await BuildAccountAsync(api, id!, token),
+            PropertyPage => BuildProperties(await api.PropertiesAsync(token)),
+            _ => throw new InvalidOperationException("Unknown Finance page.")
+        };
+
     private bool OwnsPage(CancellationTokenSource request, FinanceClient api) =>
         !closed && ReferenceEquals(pageRequest, request) && ReferenceEquals(client, api) && !request.IsCancellationRequested;
     private void Status(string message)
@@ -248,31 +264,6 @@ internal sealed partial class MainWindow : Window
         var status = C<TextBlock>("PageStatus");
         status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         status.Text = message;
-    }
-
-    private async Task SignOutAsync(FinanceClient api, Button button)
-    {
-        if (closed || modal || !ReferenceEquals(client, api)) return;
-        SetModal(true);
-        button.IsEnabled = false;
-        Status("Signing out…");
-        try
-        {
-            await api.SignOutAsync(lifetime.Token);
-            if (!closed && ReferenceEquals(client, api)) ClearSession("Signed out.");
-        }
-        catch (Exception error) when (Expected(error))
-        {
-            if (!closed && ReferenceEquals(client, api))
-            {
-                if (error is FinanceApiException { Status: HttpStatusCode.Unauthorized }) ClearSession("Session expired.");
-                else Status($"Sign-out was not confirmed. {Friendly(error)} You can retry or disconnect locally.");
-            }
-        }
-        finally
-        {
-            if (!closed) { button.IsEnabled = true; SetModal(false); }
-        }
     }
 
     private void SetModal(bool active)

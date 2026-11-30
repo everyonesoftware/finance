@@ -83,7 +83,7 @@ internal sealed partial class MainWindow
         if (CanUseUpdates()) await updateController.DownloadAsync();
     }
 
-    // Finance remembers only server URL and username; do not save or revoke the in-memory session here.
+    // A restart leaves the saved sign-in in Windows Credential Manager; updater HTTP is independent.
     private async void RestartRequested(object? sender, EventArgs e) => await updateController.Restart(CanUseUpdates);
 
     private void RenderUpdates()

@@ -10,6 +10,10 @@ namespace Finance.App;
 internal sealed partial class MainWindow
 {
     private const int MaxImportBytes = 4 * 1024 * 1024;
+    private bool selectingImportFile;
+    private TaskCompletionSource<FinanceClient?>? importResume;
+    private CancellationTokenSource? importRequest;
+    private ContentDialog? privateDialog;
 
     private async Task ImportAsync(FinanceClient api, Account account, Button launcher)
     {
@@ -20,11 +24,23 @@ internal sealed partial class MainWindow
         var reload = false;
         try
         {
-            var ct = lifetime.Token;
+            var lifetimeToken = lifetime.Token;
             var picker = new FileOpenPicker(AppWindow.Id) { CommitButtonText = "Choose export" };
             foreach (var extension in new[] { ".csv", ".ofx", ".qfx" }) picker.FileTypeFilter.Add(extension);
+            selectingImportFile = true;
             var picked = await picker.PickSingleFileAsync();
-            if (picked is null || !OwnsImport()) return;
+            if (picked is null || closed) return;
+            // The native picker can deactivate this window. Resume only through the same
+            // pinned session after foreground validation, before reading the selected file.
+            if (importResume is { } resume)
+            {
+                if (await resume.Task.WaitAsync(lifetimeToken) is not { } resumed) return;
+                api = resumed;
+            }
+            selectingImportFile = false;
+            if (!OwnsImport()) return;
+            importRequest = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+            var ct = importRequest.Token;
             var name = Path.GetFileName(picked.Path);
             var extensionLower = Path.GetExtension(name).ToLowerInvariant();
             if (name.Length > 255 || extensionLower is not (".csv" or ".ofx" or ".qfx"))
@@ -66,6 +82,10 @@ internal sealed partial class MainWindow
         }
         finally
         {
+            selectingImportFile = false;
+            importResume = null;
+            importRequest?.Dispose();
+            importRequest = null;
             if (!closed)
             {
                 SetModal(false);
@@ -101,7 +121,7 @@ internal sealed partial class MainWindow
         panel.Children.Add(Text("For Fidelity history exports, choose month/day/year and positive = money in."));
         var dialog = new ContentDialog { XamlRoot = root.XamlRoot, Title = "CSV format", Content = panel,
             PrimaryButtonText = "Preview", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary
+        return await ShowPrivateDialogAsync(dialog) == ContentDialogResult.Primary
             ? new CsvOptions(dates.SelectedIndex switch { 1 => "mdy", 2 => "dmy", _ => "ymd" }, signs.SelectedIndex == 1 ? "outflow-positive" : "inflow-positive") : null;
     }
 
@@ -128,7 +148,14 @@ internal sealed partial class MainWindow
         var dialog = new ContentDialog { XamlRoot = root.XamlRoot, Title = "Review transaction import", Content = scroll,
             CloseButtonText = canImport ? "Cancel" : "Close", DefaultButton = ContentDialogButton.Close };
         if (canImport) dialog.PrimaryButtonText = $"Import {preview.Importable:N0}";
-        return await dialog.ShowAsync();
+        return await ShowPrivateDialogAsync(dialog);
+    }
+
+    private async Task<ContentDialogResult> ShowPrivateDialogAsync(ContentDialog dialog)
+    {
+        privateDialog = dialog;
+        try { return await dialog.ShowAsync(); }
+        finally { privateDialog = null; }
     }
 
     private sealed class ImportFileException(string message) : IOException(message);

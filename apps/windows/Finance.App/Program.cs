@@ -37,5 +37,6 @@ public sealed partial class FinanceApplication : Application, IXamlMetadataProvi
         window = new MainWindow();
         window.Activate();
         window.StartUpdateCheck();
+        window.StartSessionRestore();
     }
 }

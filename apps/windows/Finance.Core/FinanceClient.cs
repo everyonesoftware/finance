@@ -15,12 +15,18 @@ public sealed class FinanceClient : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly HttpClient http;
+    private readonly CookieContainer cookies = new();
+    private SessionIdentity? identity;
     public Uri Origin { get; }
+    private string SessionCookieName => Origin.Scheme == Uri.UriSchemeHttps
+        ? "__Secure-better-auth.session_token" : "better-auth.session_token";
 
-    public FinanceClient(Uri origin)
+    public FinanceClient(Uri origin) : this(origin, useCookies: true) { }
+
+    private FinanceClient(Uri origin, bool useCookies)
     {
         Origin = ParseOrigin(origin.AbsoluteUri);
-        http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = new CookieContainer() })
+        http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = useCookies, CookieContainer = cookies })
         { BaseAddress = Origin, Timeout = TimeSpan.FromSeconds(35), MaxResponseContentBufferSize = 64 * 1024 * 1024 };
     }
 
@@ -36,19 +42,105 @@ public sealed class FinanceClient : IDisposable
 
     public async Task SignInAsync(string username, string password, CancellationToken ct)
     {
-        using var login = await SendAsync("api/auth/sign-in/username", HttpMethod.Post, new { username, password }, ct);
-        using var session = await SendAsync("api/auth/get-session", HttpMethod.Get, null, ct);
-        var body = await session.Content.ReadFromJsonAsync<JsonElement>(Json, ct);
-        if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("user", out var user) ||
-            user.ValueKind != JsonValueKind.Object || !user.TryGetProperty("id", out var id) ||
-            id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()))
-            throw new FinanceApiException(HttpStatusCode.Unauthorized, "Finance did not establish a session.");
+        identity = null;
+        using var login = await SendAsync("api/auth/sign-in/username", HttpMethod.Post,
+            new { username, password, rememberMe = Origin.Scheme == Uri.UriSchemeHttps }, ct);
+        var verified = await ReadIdentityAsync(ct);
+        if (!string.Equals(username, verified.Username, StringComparison.OrdinalIgnoreCase)) throw RejectedSession();
+        identity = verified;
     }
+
+    public static async Task<FinanceClient> RestoreAsync(Uri origin, RememberedSession saved, CancellationToken ct)
+    {
+        var candidate = new FinanceClient(origin);
+        try
+        {
+            if (candidate.Origin.Scheme != Uri.UriSchemeHttps || !saved.IsUsable ||
+                !string.Equals(candidate.Origin.AbsoluteUri, saved.Origin, StringComparison.Ordinal))
+                throw RejectedSession();
+            candidate.cookies.Add(candidate.Origin, new Cookie(candidate.SessionCookieName, saved.Cookie, "/")
+            {
+                Secure = true, HttpOnly = true
+            });
+            var verified = await candidate.ReadIdentityAsync(ct);
+            if (verified.AccountId != saved.AccountId || verified.SessionId != saved.SessionId || verified.Username != saved.Username)
+                throw RejectedSession();
+            candidate.identity = verified;
+            return candidate;
+        }
+        catch
+        {
+            candidate.Dispose();
+            throw;
+        }
+    }
+
+    public RememberedSession? CaptureSession()
+    {
+        if (Origin.Scheme != Uri.UriSchemeHttps || identity is not { } verified ||
+            cookies.GetCookies(Origin)[SessionCookieName] is not { Path: "/", Secure: true, Expired: false } cookie) return null;
+        var saved = new RememberedSession(Origin.AbsoluteUri, verified.AccountId, verified.Username, verified.SessionId,
+            cookie.Value, verified.ExpiresAt);
+        return saved.IsUsable ? saved : null;
+    }
+
+    public async Task RefreshSessionAsync(CancellationToken ct)
+    {
+        var prior = identity ?? throw RejectedSession();
+        var verified = await ReadIdentityAsync(ct);
+        if (verified.AccountId != prior.AccountId || verified.SessionId != prior.SessionId || verified.Username != prior.Username)
+            throw RejectedSession();
+        ct.ThrowIfCancellationRequested();
+        identity = verified;
+    }
+
+    private async Task<SessionIdentity> ReadIdentityAsync(CancellationToken ct)
+    {
+        using var response = await SendAsync("api/auth/get-session?disableCookieCache=true", HttpMethod.Get, null, ct);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(Json, ct);
+        if (body.ValueKind == JsonValueKind.Null) throw RejectedSession();
+        if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("user", out var user) ||
+            user.ValueKind != JsonValueKind.Object || !body.TryGetProperty("session", out var session) ||
+            session.ValueKind != JsonValueKind.Object || TextField(user, "id") is not { } id ||
+            TextField(user, "username") is not { } username || TextField(session, "id") is not { } sessionId ||
+            !session.TryGetProperty("expiresAt", out var expiry) || expiry.ValueKind != JsonValueKind.String ||
+            !expiry.TryGetDateTimeOffset(out var expiresAt)) throw new JsonException("Invalid Finance session response.");
+        if (TextField(session, "userId") != id || expiresAt <= DateTimeOffset.UtcNow) throw RejectedSession();
+        return new(id, username, sessionId, expiresAt);
+    }
+
+    private static string? TextField(JsonElement value, string key) =>
+        value.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String &&
+        field.GetString() is { Length: > 0 } text ? text : null;
+
+    private static FinanceApiException RejectedSession() => new(HttpStatusCode.Unauthorized,
+        "Finance could not verify this session. Sign in again.");
+
+    private sealed record SessionIdentity(string AccountId, string Username, string SessionId, DateTimeOffset ExpiresAt);
 
     public async Task SignOutAsync(CancellationToken ct)
     {
-        using var response = await SendAsync("api/auth/sign-out", HttpMethod.Post, new { }, ct);
+        var original = cookies.GetCookies(Origin)[SessionCookieName];
+        identity = null;
+        if (original is not { Path: "/", Expired: false } ||
+            (Origin.Scheme == Uri.UriSchemeHttps && !original.Secure)) throw UnconfirmedSignOut();
+
+        // Better Auth clears the response cookie even when the database delete fails.
+        // Supply exactly the same original cookie for both requests, ignoring any Set-Cookie.
+        var header = $"{SessionCookieName}={original.Value}";
+        original.Expired = true;
+        using var revoker = new FinanceClient(Origin, useCookies: false);
+        using var response = await revoker.SendAsync("api/auth/sign-out", HttpMethod.Post, new { }, ct, header);
+        using var readback = await revoker.SendAsync("api/auth/get-session?disableCookieCache=true&disableRefresh=true",
+            HttpMethod.Get, null, ct, header);
+        if (readback.StatusCode != HttpStatusCode.OK ||
+            !string.Equals(readback.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+            throw UnconfirmedSignOut();
+        var body = await readback.Content.ReadFromJsonAsync<JsonElement>(Json, ct);
+        if (body.ValueKind != JsonValueKind.Null) throw UnconfirmedSignOut();
     }
+
+    private static FinanceApiException UnconfirmedSignOut() => new(HttpStatusCode.Conflict, "Server sign-out was not confirmed.");
 
     public async Task<Account[]> AccountsAsync(CancellationToken ct) =>
         Required((await Get<AccountsResponse>("api/accounts", ct)).Accounts);
@@ -85,11 +177,17 @@ public sealed class FinanceClient : IDisposable
         return Required(await response.Content.ReadFromJsonAsync<T>(Json, ct));
     }
 
-    private async Task<HttpResponseMessage> SendAsync(string path, HttpMethod method, object? body, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(string path, HttpMethod method, object? body, CancellationToken ct,
+        string? sessionCookie = null)
     {
-        using var request = new HttpRequestMessage(method, path);
+        if (!path.StartsWith("api/auth/", StringComparison.Ordinal) && identity is null) throw RejectedSession();
+        var destination = new Uri(Origin, path);
+        if (destination.GetLeftPart(UriPartial.Authority) != Origin.GetLeftPart(UriPartial.Authority))
+            throw new ArgumentException("A Finance request cannot leave the configured server origin.");
+        using var request = new HttpRequestMessage(method, destination);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true };
+        if (sessionCookie is not null) request.Headers.Add("Cookie", sessionCookie);
         if (body is not null)
         {
             request.Headers.Add("Origin", Origin.GetLeftPart(UriPartial.Authority));

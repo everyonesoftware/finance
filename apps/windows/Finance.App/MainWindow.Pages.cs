@@ -68,9 +68,11 @@ internal sealed partial class MainWindow
         return Scroll(panel);
     }
 
-    private async Task<UIElement> BuildAccountAsync(FinanceClient api, string id, CancellationToken ct)
+    private async Task<UIElement> BuildAccountAsync(FinanceClient api, string id, CancellationToken ct) =>
+        await BuildAccountAsync(api, await api.AccountAsync(id, ct), ct);
+
+    private async Task<UIElement> BuildAccountAsync(FinanceClient api, AccountDetail detail, CancellationToken ct)
     {
-        var detail = await api.AccountAsync(id, ct);
         var account = detail.Account;
         var head = Section();
         head.Children.Add(Action("Back to accounts", () => NavigateAsync(AccountsPage)));
@@ -168,10 +170,15 @@ internal sealed partial class MainWindow
         var connection = Section();
         connection.Children.Add(Heading("Connection"));
         connection.Children.Add(Value(api.Origin.GetLeftPart(UriPartial.Authority), 16));
-        connection.Children.Add(Secondary("Only the server URL and username are remembered. Your password and session are not saved on this PC."));
+        connection.Children.Add(Secondary(api.Origin.Scheme == Uri.UriSchemeHttps
+            ? "Finance can save your HTTPS session in Windows Credential Manager and checks it with your server when you open or return to the app. Your password is never saved."
+            : "Loopback HTTP sign-in is for this window only. Finance does not save the session or your password."));
         var actions = Section();
         var signOut = new Button { Content = "Sign out" };
-        signOut.Click += async (_, _) => await SignOutAsync(api, signOut);
+        signOut.Click += async (_, _) =>
+        {
+            if (!modal && ReferenceEquals(client, api)) await ForgetSessionAsync(api);
+        };
         actions.Children.Add(signOut);
         actions.Children.Add(Action("Disconnect locally", async () =>
         {
@@ -180,9 +187,9 @@ internal sealed partial class MainWindow
             try
             {
                 var dialog = new ContentDialog { Title = "Disconnect locally?", XamlRoot = root.XamlRoot,
-                    Content = Text("This clears the session from this window but does not revoke it on the Finance server."),
+                    Content = Text("This clears the saved sign-in on this PC but does not revoke it on the Finance server."),
                     PrimaryButtonText = "Disconnect", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
-                if (await dialog.ShowAsync() == ContentDialogResult.Primary && !closed && ReferenceEquals(client, api))
+                if (await ShowPrivateDialogAsync(dialog) == ContentDialogResult.Primary && !closed && ReferenceEquals(client, api))
                     ClearSession("Disconnected locally. The server session was not revoked.");
             }
             finally { if (!closed) SetModal(false); }
