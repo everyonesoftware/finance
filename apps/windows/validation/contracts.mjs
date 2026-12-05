@@ -102,7 +102,7 @@ test('One shared native update panel serves both window routes and is disposed o
   const pages = readFileSync(source('MainWindow.Pages.cs'), 'utf8');
   const window = readFileSync(source('MainWindow.cs'), 'utf8');
   const program = readFileSync(source('Program.cs'), 'utf8');
-  assert.match(project, /Include="EveryoneSoftware.WindowsCommon" Version="\[0\.1\.0-alpha\.1\]"/);
+  assert.match(project, /Include="EveryoneSoftware.WindowsCommon" Version="\[0\.1\.15\]"/);
   assert.match(program, /SetAutoApplyOnStartup\(false\)/);
   assert.match(program, /window\.Activate\(\);\s*window\.StartUpdateCheck\(\);/);
   assert.match(window, /InitializeUpdates\(\)/);
@@ -117,6 +117,18 @@ test('One shared native update panel serves both window routes and is disposed o
     assert.match(updates, new RegExp(`\\.${action}Requested\\s*-=`));
   }
   assert.match(updates, /DispatcherQueue|dispatcher\.TryEnqueue/);
+});
+
+test('The shared update card uses Finance badge colors for the current normal theme', () => {
+  const updates = readFileSync(source('MainWindow.Updates.cs'), 'utf8');
+  assert.match(updates, /root\.Loaded \+= ApplyUpdateBadgeColors;/);
+  assert.match(updates, /root\.ActualThemeChanged \+= ApplyUpdateBadgeColors;/);
+  assert.match(updates, /root\.Loaded -= ApplyUpdateBadgeColors;/);
+  assert.match(updates, /root\.ActualThemeChanged -= ApplyUpdateBadgeColors;/);
+  assert.match(updates, /root\.Resources\.ThemeDictionaries\[root\.ActualTheme == ElementTheme\.Dark \? "Dark" : "Light"\]/);
+  assert.match(updates, /updatesPanel\.SetBadgeColors\(\s*\(\(SolidColorBrush\)palette\["NavigationViewItemBackgroundSelected"\]\)\.Color,\s*\(\(SolidColorBrush\)palette\["FinanceGreen"\]\)\.Color\);/);
+  assert.match(updates, /private UIElement BuildSettingsUpdates\(\)\s*\{[^}]*return host;/,
+    'the shared panel already renders its own card');
 });
 
 test('Dashboard shares structured ledger rows with the bounded transaction list', () => {

@@ -2,6 +2,7 @@ using System.Reflection;
 using EveryoneSoftware.WindowsCommon;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace Finance.App;
 
@@ -18,6 +19,8 @@ internal sealed partial class MainWindow
     {
         var installedVersion = Assembly.GetExecutingAssembly().GetName().Version!.ToString(3);
         updatesPanel = new WindowsUpdatesPanel("Finance", installedVersion);
+        root.Loaded += ApplyUpdateBadgeColors;
+        root.ActualThemeChanged += ApplyUpdateBadgeColors;
         updateNotes = new Expander
         {
             Header = "What’s new", Content = Secondary("A changelog is not available for this update."),
@@ -41,6 +44,15 @@ internal sealed partial class MainWindow
 
     internal void StartUpdateCheck() => _ = updateController.CheckOnStartupAsync();
 
+    private void ApplyUpdateBadgeColors(object sender, object e)
+    {
+        // The shared card keeps its own system brushes for high contrast.
+        var palette = (ResourceDictionary)root.Resources.ThemeDictionaries[root.ActualTheme == ElementTheme.Dark ? "Dark" : "Light"];
+        updatesPanel.SetBadgeColors(
+            ((SolidColorBrush)palette["NavigationViewItemBackgroundSelected"]).Color,
+            ((SolidColorBrush)palette["FinanceGreen"]).Color);
+    }
+
     private static ContentControl NewUpdatesHost() => new()
     {
         IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch
@@ -52,7 +64,7 @@ internal sealed partial class MainWindow
     {
         var host = NewUpdatesHost();
         AttachUpdates(host);
-        return Card(host);
+        return host;
     }
 
     private void AttachUpdates(ContentControl host)
@@ -114,6 +126,8 @@ internal sealed partial class MainWindow
 
     private void DisposeUpdates()
     {
+        root.Loaded -= ApplyUpdateBadgeColors;
+        root.ActualThemeChanged -= ApplyUpdateBadgeColors;
         updateController.Changed -= updateChanged;
         updatesPanel.CheckRequested -= CheckRequested;
         updatesPanel.DownloadRequested -= DownloadRequested;
