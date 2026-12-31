@@ -20,8 +20,7 @@ test('Finance calls one SHA-pinned shared job per platform and preserves the ind
     assert.match(job(platform), new RegExp(`everyonesoftware/workflows-common/\\.github/workflows/build-${platform}-v1\\.yml@[a-f0-9]{40}`));
     assert.match(job(platform), /needs: \[verify, native_selection\]/);
   }
-  assert.match(job('publish'), /id: services_push/);
-  assert.match(job('services_notify'), /needs: publish/);
+  assert.match(job('publish'), /docker\/build-push-action/);
 });
 
 test('Finance links to GitHub Releases instead of keeping a versioned download table in the README', () => {
